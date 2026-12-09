@@ -1,0 +1,4 @@
+# Always use Linux line endings, even on Windows.
+# A shell script with Windows line endings fails inside a container
+# with "/bin/sh^M: not found".
+* text=auto eol=lf
