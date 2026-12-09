@@ -1,0 +1,32 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# If you change the namespace or image names, change them in scripts/_common.sh too.
+namespace: laravel
+
+resources:
+  - namespace.yaml
+  - mysql.yaml
+  - app.yaml
+  - worker.yaml
+
+# Added to every resource. Not used in selectors.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: laravel-k8s-windows
+
+# Plain settings, like a .env file. Safe to commit.
+configMapGenerator:
+  - name: app-config
+    envs:
+      - app.env
+
+# APP_KEY and passwords. scripts/setup.sh creates secrets.env with random values.
+# It's in .gitignore, so it never gets committed.
+secretGenerator:
+  - name: app-secrets
+    envs:
+      - secrets.env
+
+# Kustomize adds a hash to the ConfigMap and Secret names.
+# So when you change app.env or secrets.env, the pods restart by themselves.
