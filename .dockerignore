@@ -1,0 +1,21 @@
+# The build only needs docker/ and src/. Ignore everything else.
+*
+!docker
+!src
+
+# Things inside src/ that must not go into the image.
+src/.env
+src/.env.*
+src/vendor
+src/node_modules
+src/public/build
+src/public/hot
+src/public/storage
+src/bootstrap/cache/*.php
+src/storage/logs/*
+src/storage/framework/cache/data/*
+src/storage/framework/sessions/*
+src/storage/framework/views/*
+src/storage/framework/testing
+src/database/*.sqlite
+src/.phpunit.result.cache
