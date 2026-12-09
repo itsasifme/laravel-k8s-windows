@@ -77,7 +77,9 @@ COPY docker/php/start.sh /usr/local/bin/start
 # Remove Windows line endings, in case Git added them.
 RUN sed -i 's/\r$//' /usr/local/bin/start && chmod +x /usr/local/bin/start
 
-USER www-data
+# 82 is www-data in Alpine. A number, not a name, so Kubernetes can check
+# runAsNonRoot. It matches runAsUser in k8s/app.yaml.
+USER 82:82
 CMD ["start"]
 
 # -----------------------------------------------------------------------------
