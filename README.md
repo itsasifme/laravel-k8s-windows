@@ -1,0 +1,277 @@
+<div align="center">
+
+# laravel-k8s-windows
+
+Run a Laravel app on a real Kubernetes cluster on your Windows laptop. One command.
+
+[![CI](https://github.com/itsasifme/laravel-k8s-windows/actions/workflows/ci.yml/badge.svg)](https://github.com/itsasifme/laravel-k8s-windows/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+![Windows](https://img.shields.io/badge/Windows-Git%20Bash-0078D6?logo=windows&logoColor=white)
+![Laravel](https://img.shields.io/badge/Laravel-13-FF2D20?logo=laravel&logoColor=white)
+![PHP](https://img.shields.io/badge/PHP-8.4-777BB4?logo=php&logoColor=white)
+![kind](https://img.shields.io/badge/kind-Kubernetes-326CE5?logo=kubernetes&logoColor=white)
+
+</div>
+
+---
+
+Most Kubernetes guides are written for Mac or Linux. On Windows with Git Bash, a few things break in strange ways: paths get changed, scripts fail because of line endings, and `kubectl exec` says "not a TTY". I hit all of these while moving a Laravel project from Docker Compose to Kubernetes.
+
+This repo is the setup I ended up with. It runs nginx and php-fpm in one pod (sidecar pattern), a queue worker, and MySQL in a local [kind](https://kind.sigs.k8s.io/) cluster. The Windows fixes are built into the scripts. They are also listed in [Windows gotchas](#windows-gotchas).
+
+## Contents
+
+- [What you get](#what-you-get)
+- [Repo layout](#repo-layout)
+- [Prerequisites](#prerequisites)
+- [Quick start](#quick-start)
+- [Use your own Laravel project](#use-your-own-laravel-project)
+- [Daily commands](#daily-commands)
+- [How it works](#how-it-works)
+- [Without the scripts](#without-the-scripts)
+- [Windows gotchas](#windows-gotchas)
+- [Troubleshooting](#troubleshooting)
+- [Clean up](#clean-up)
+- [Not for production](#not-for-production)
+- [License](#license)
+
+## What you get
+
+```mermaid
+flowchart LR
+    B(["Browser<br/>localhost:8080"]) -->|NodePort 30080| N
+
+    subgraph K["kind cluster (runs in Docker Desktop)"]
+        subgraph P["app pod"]
+            N["nginx<br/>static files"] -->|127.0.0.1:9000| F["php<br/>php-fpm"]
+        end
+        F --> M[("mysql-0<br/>+ volume")]
+        W["worker pod<br/>queue:work"] --> M
+    end
+```
+
+| Workload | Containers | What it does |
+|---|---|---|
+| `app` (Deployment) | `nginx`, `php` | nginx serves `public/` and sends PHP requests to php-fpm in the same pod. Migrations run in an init container first. |
+| `worker` (Deployment) | `worker` | `php artisan queue:work`. Same image as `php`, scales on its own. |
+| `mysql` (StatefulSet) | `mysql` | MySQL 8.4 with its own volume. |
+
+Both images (`laravel-app:local` and `laravel-nginx:local`) come from one [Dockerfile](docker/Dockerfile). Your code is copied into the images, the same as in production.
+
+## Repo layout
+
+```
+.
+├── src/                    # your Laravel app goes here (empty in git)
+├── docker/
+│   ├── Dockerfile          # builds both images: app (php-fpm) and nginx
+│   ├── php/                # php.ini, php-fpm pool config, start script
+│   └── nginx/              # nginx site config
+├── k8s/
+│   ├── kustomization.yaml  # ties it all together: kubectl apply -k k8s
+│   ├── app.env             # Laravel settings (becomes a ConfigMap)
+│   ├── secrets.env.example # APP_KEY and passwords (becomes a Secret)
+│   ├── app.yaml            # app pod: nginx + php-fpm, migrations, NodePort service
+│   ├── worker.yaml         # queue worker
+│   └── mysql.yaml          # MySQL StatefulSet + headless service
+├── kind/
+│   └── cluster.yaml        # kind cluster, maps localhost:8080 into the cluster
+├── scripts/
+│   ├── setup.sh            # first-time setup, safe to run again
+│   ├── redeploy.sh         # after code changes
+│   ├── artisan.sh          # run artisan in the app pod
+│   ├── shell.sh            # open a shell in a container
+│   └── teardown.sh         # delete the cluster
+└── .github/workflows/      # CI: lint, then run setup.sh on a real kind cluster
+```
+
+## Prerequisites
+
+| Tool | Why | Tested with |
+|---|---|---|
+| [Docker Desktop](https://www.docker.com/products/docker-desktop/) | Builds images, runs the kind cluster | 29.6 |
+| [Git for Windows](https://git-scm.com/download/win) | Gives you Git Bash to run the scripts | 2.x |
+| [kind](https://kind.sigs.k8s.io/) | Kubernetes inside Docker | 0.31 |
+| [kubectl](https://kubernetes.io/docs/reference/kubectl/) | Talks to the cluster | 1.36 |
+| [k9s](https://k9scli.io/) *(optional)* | A terminal UI for the cluster | 0.51 |
+
+Install kind, kubectl and k9s with [Chocolatey](https://chocolatey.org/) in an **admin** PowerShell:
+
+```powershell
+choco install kind kubernetes-cli k9s
+```
+
+Or with winget:
+
+```powershell
+winget install Kubernetes.kind Kubernetes.kubectl Derailed.k9s
+```
+
+You don't need PHP, Composer or Node on Windows. Everything runs in containers.
+
+> [!TIP]
+> Give Docker Desktop at least 4 GB of memory (Settings → Resources). MySQL alone needs about 500 MB.
+
+## Quick start
+
+Open **Git Bash**, then:
+
+```bash
+git clone https://github.com/itsasifme/laravel-k8s-windows.git
+cd laravel-k8s-windows
+./scripts/setup.sh
+```
+
+Open **http://localhost:8080**. That's it.
+
+The first run takes about 5 to 10 minutes. It creates a fresh Laravel app in `src/`, builds the images, creates the cluster and pulls MySQL. Later runs are much faster.
+
+## Use your own Laravel project
+
+Put your project in `src/` so that `src/artisan` exists, then run `./scripts/setup.sh`. The script only creates a new app when `src/` is empty.
+
+Then check these:
+
+- **Settings:** add what your app needs to [k8s/app.env](k8s/app.env), for example `MAIL_*` or `REDIS_*`.
+- **Secrets:** put real secrets in `k8s/secrets.env`, not in `app.env`. To keep your current `APP_KEY`, paste it there.
+- **PHP extensions:** add them to the `install-php-extensions` line in the [Dockerfile](docker/Dockerfile).
+- **PHP version:** `PHP_VERSION=8.3 ./scripts/setup.sh`
+
+`src/` is in `.gitignore`, so your app code never gets pushed with this repo. To keep both in one repo, copy `docker/`, `k8s/`, `kind/` and `scripts/` into your project and move your app into `src/`.
+
+## Daily commands
+
+| I want to... | Run |
+|---|---|
+| See my code changes | `./scripts/redeploy.sh` |
+| Run artisan | `./scripts/artisan.sh migrate:status` |
+| Open tinker | `./scripts/artisan.sh tinker` |
+| Open a shell | `./scripts/shell.sh` (or `nginx`, `worker`, `mysql`) |
+| See pods | `kubectl get pods` |
+| Follow Laravel logs | `kubectl logs -f deploy/app -c php` |
+| Follow nginx logs | `kubectl logs -f deploy/app -c nginx` |
+| See migration output | `kubectl logs deploy/app -c migrate` |
+| Follow worker logs | `kubectl logs -f deploy/worker` |
+| Open the MySQL shell | `kubectl exec -it mysql-0 -- sh -c 'mysql -u root -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'` |
+| Connect a DB tool (TablePlus, DBeaver) | `kubectl port-forward svc/mysql 3307:3306`, then use `127.0.0.1:3307` |
+| Change a setting | Edit `k8s/app.env`, then `kubectl apply -k k8s` |
+| Preview the YAML before applying | `kubectl kustomize k8s` |
+| See why something is stuck | `kubectl get events --sort-by=.lastTimestamp` |
+| Watch everything in a UI | `k9s` |
+
+`setup.sh` points `kubectl` at this cluster and the `laravel` namespace, so plain `kubectl` commands work without `-n laravel`.
+
+<details>
+<summary><strong>k9s keys worth knowing</strong></summary>
+
+Type `:` and a resource name to switch views: `:pods`, `:deploy`, `:sts`, `:svc`, `:secrets`.
+
+| Key | Does |
+|---|---|
+| `l` | Logs |
+| `s` | Shell into the container |
+| `d` | Describe |
+| `y` | Show YAML |
+| `Shift-F` | Port-forward |
+| `/` | Filter the list |
+| `Esc` | Back |
+
+</details>
+
+## How it works
+
+**nginx and php-fpm share one pod.** They are two containers in the `app` pod, so they start, scale and stop together. nginx sends PHP requests to `127.0.0.1:9000`, and php-fpm only listens on localhost, so nothing outside the pod can reach it. The pod is ready only when nginx can reach php-fpm: the readiness probe calls `/fpm-ping`, which nginx forwards to php-fpm's ping page. The liveness probe calls `/healthz`, which only checks nginx, so a slow PHP request never makes Kubernetes restart nginx.
+
+**Redeploys don't drop requests.** The new pod starts and gets ready before the old one stops. Both containers have a 5-second `preStop` sleep, so the old pod keeps answering while Kubernetes moves traffic away from it.
+
+**Code is inside the images, not mounted.** It works the same way in production, and it avoids slow Windows file mounts. The downside is that you rebuild to see changes. `redeploy.sh` does that in one step, and Docker's cache makes it quick when only PHP files change.
+
+**Config comes from env vars.** There is no `.env` file in the image. `k8s/app.env` becomes a ConfigMap and `k8s/secrets.env` becomes a Secret. Kustomize adds a hash to their names, so when you change one, the pods restart by themselves. `php artisan optimize` runs when the container starts, because that's when the real values are known.
+
+**Migrations run before the app starts.** The `app` pod has two init containers: one waits for MySQL, the other runs `php artisan migrate --force`. So `redeploy.sh` also runs your new migrations. The worker waits until there are no pending migrations, because it needs the `jobs` table. This is also why `app` has 1 replica: two pods would run migrations at the same time.
+
+**Nothing runs as root** except MySQL's start script, which needs it to set up the data folder. php-fpm runs as `www-data`, nginx uses the [unprivileged image](https://hub.docker.com/r/nginxinc/nginx-unprivileged) on port 8080, all Linux capabilities are dropped, and pods don't get a Kubernetes API token.
+
+**No port-forward for the app.** [kind/cluster.yaml](kind/cluster.yaml) maps `localhost:8080` to NodePort `30080`, which is the `app` service. `kubectl port-forward` stops when you close the terminal or the pod restarts. This doesn't.
+
+**Images are loaded, not pulled.** kind can't see images on your machine, so `kind load docker-image` copies them into the cluster. The manifests use the tag `local` with `imagePullPolicy: IfNotPresent`. With `:latest`, Kubernetes would try to pull from Docker Hub and fail.
+
+## Without the scripts
+
+The scripts only run normal commands. If you want to learn what's going on, or do it by hand:
+
+```bash
+export MSYS_NO_PATHCONV=1   # Git Bash only, see Windows gotchas
+
+# 1. Create the cluster
+kind create cluster --name laravel-local --config kind/cluster.yaml
+
+# 2. Build both images
+docker build -f docker/Dockerfile --target app   -t laravel-app:local .
+docker build -f docker/Dockerfile --target nginx -t laravel-nginx:local .
+
+# 3. Copy them into the cluster
+kind load docker-image laravel-app:local laravel-nginx:local --name laravel-local
+
+# 4. Deploy (needs k8s/secrets.env, copy it from secrets.env.example and fill it in)
+kubectl apply -k k8s
+kubectl get pods -n laravel -w
+
+# After a code change: steps 2 and 3, then
+kubectl rollout restart deployment/app deployment/worker -n laravel
+```
+
+## Windows gotchas
+
+These are the problems I hit. The scripts already handle them. They are listed here so you know what's going on, and for when you type commands by hand.
+
+**Git Bash changes paths.** `kubectl exec deploy/app -- ls /var/www` turns into `ls C:/Program Files/Git/var/www`. Put `MSYS_NO_PATHCONV=1` in front of the command, or add `export MSYS_NO_PATHCONV=1` to your `~/.bashrc`.
+
+**Line endings break shell scripts.** If Git saves `start.sh` with Windows line endings, the container fails with `/bin/sh^M: not found`. [.gitattributes](.gitattributes) forces Linux line endings, and the Dockerfile removes stray ones too.
+
+**"The input device is not a TTY".** The old Git Bash window (mintty) can't run `kubectl exec -it` directly. Use `winpty kubectl exec -it ...`, or use Git Bash inside Windows Terminal or VS Code. `artisan.sh` and `shell.sh` add `winpty` when needed.
+
+**Docker volume paths.** `docker run -v $(pwd):/app` gives Docker a path like `/e/my/folder`, which it doesn't understand. In Git Bash, use `$(pwd -W)`. It gives `E:/my/folder`.
+
+**Port 8080 is taken.** Change `hostPort` in [kind/cluster.yaml](kind/cluster.yaml) and `APP_URL` in `k8s/app.env`, then run `./scripts/teardown.sh` and `./scripts/setup.sh`. Port mappings only apply when the cluster is created.
+
+## Troubleshooting
+
+**`ErrImagePull` or `ImagePullBackOff`.** The image isn't in the cluster. Run `./scripts/redeploy.sh`. If you renamed an image, change it in both `k8s/` and `scripts/_common.sh`.
+
+**App pod stuck at `Init:0/2` or `Init:1/2`.** It's waiting for MySQL, or a migration failed:
+
+```bash
+kubectl logs deploy/app -c wait-for-mysql
+kubectl logs deploy/app -c migrate
+```
+
+**App pod shows `1/2` Ready.** nginx can't reach php-fpm. Check `kubectl logs deploy/app -c php`. A broken config or route cache often shows up here, because `php artisan optimize` runs at start.
+
+**`Access denied for user 'laravel'` after editing `secrets.env`.** MySQL only reads the password on its first start. After that, it's stored on the volume. Put the old password back, or delete the data with `./scripts/teardown.sh` and run `./scripts/setup.sh`.
+
+**My change doesn't show up.** The code is inside the image. Run `./scripts/redeploy.sh`.
+
+**Something else.** `kubectl describe pod -l app.kubernetes.io/name=app` usually tells you why.
+
+## Clean up
+
+```bash
+./scripts/teardown.sh
+```
+
+This deletes the cluster and the database. Your code in `src/` and `k8s/secrets.env` stay. Run `./scripts/setup.sh` to start again.
+
+## Not for production
+
+This is for local development and for learning Kubernetes. For a real cluster you would also want:
+
+- Images pushed to a registry with a real tag (the git SHA), not loaded with kind
+- Secrets from a secret manager (Sealed Secrets, External Secrets), not a file
+- A managed database (RDS, Cloud SQL), not MySQL in a pod
+- Migrations in a Job, so the app can run more than 1 replica
+- An Ingress or Gateway with TLS, plus an HPA for scaling
+
+## License
+
+[MIT](LICENSE)
