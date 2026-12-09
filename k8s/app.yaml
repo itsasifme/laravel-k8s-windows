@@ -1,0 +1,145 @@
+# The Laravel app: nginx and php-fpm in one pod (sidecar pattern).
+# nginx talks to php-fpm over 127.0.0.1:9000, so php-fpm is never exposed
+# outside the pod. Both images come from the same build, so the files in
+# public/ always match.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  labels:
+    app.kubernetes.io/name: app
+spec:
+  # Keep this at 1. Each pod runs migrations on start, and two pods
+  # running migrations at the same time can break them.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: app
+      annotations:
+        # "kubectl exec deploy/app" and "kubectl logs deploy/app" use this container.
+        kubectl.kubernetes.io/default-container: php
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 82 # www-data in the Alpine PHP image
+        runAsGroup: 82
+        seccompProfile:
+          type: RuntimeDefault
+
+      initContainers:
+        # Wait until MySQL accepts connections.
+        - name: wait-for-mysql
+          image: busybox:1.37
+          command: ["sh", "-c", "until nc -z mysql 3306; do echo waiting for mysql; sleep 2; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+        # Run new migrations before the app starts.
+        # See the output with: kubectl logs deploy/app -c migrate
+        - name: migrate
+          image: laravel-app:local
+          # The image is loaded by kind, not pulled from a registry.
+          imagePullPolicy: IfNotPresent
+          command: ["php", "artisan", "migrate", "--force"]
+          envFrom:
+            - configMapRef:
+                name: app-config
+            - secretRef:
+                name: app-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+      containers:
+        - name: php
+          image: laravel-app:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: app-config
+            - secretRef:
+                name: app-secrets
+          # Keep php-fpm running while nginx finishes its last requests.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
+          # No probes here. php-fpm only listens on 127.0.0.1, so the kubelet
+          # can't reach it. The nginx readiness probe checks php-fpm instead,
+          # and if php-fpm crashes, the container restarts by itself.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+        - name: nginx
+          image: laravel-nginx:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          # On shutdown, wait a few seconds before stopping. Kubernetes needs
+          # that time to stop sending new requests to this pod.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
+          # Ready = nginx can reach php-fpm. The pod gets traffic only then.
+          readinessProbe:
+            httpGet:
+              path: /fpm-ping
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          # Alive = nginx itself answers. Doesn't depend on php-fpm,
+          # so a slow php-fpm doesn't make Kubernetes restart nginx.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            runAsUser: 101 # nginx user in the unprivileged nginx image
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+# NodePort 30080 is mapped to localhost:8080 in kind/cluster.yaml,
+# so the app opens in the browser without "kubectl port-forward".
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  labels:
+    app.kubernetes.io/name: app
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30080
