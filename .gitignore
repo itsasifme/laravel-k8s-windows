@@ -1,0 +1,6 @@
+# Your Laravel app lives here. It's not part of this repo.
+src/*
+!src/.gitkeep
+
+# Created by scripts/setup.sh with random passwords.
+k8s/secrets.env
