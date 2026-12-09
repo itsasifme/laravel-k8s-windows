@@ -1,0 +1,14 @@
+# A kind cluster with one node.
+#
+# localhost:8080 on your machine goes to NodePort 30080 in the cluster,
+# which is the app service (nginx). Port mappings only apply when the
+# cluster is created. After a change, run teardown.sh and setup.sh again.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 8080
+        listenAddress: "127.0.0.1"
+        protocol: TCP
