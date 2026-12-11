@@ -13,7 +13,7 @@ resources:
 # Added to every resource. Not used in selectors.
 labels:
   - pairs:
-      app.kubernetes.io/part-of: laravel-k8s-windows
+      app.kubernetes.io/part-of: laravel-k8s-local
 
 # Plain settings, like a .env file. Safe to commit.
 configMapGenerator:
