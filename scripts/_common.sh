@@ -66,8 +66,14 @@ require_tools() {
 }
 
 require_docker() {
-  docker info >/dev/null 2>&1 \
-    || die "Docker is not running. Start Docker Desktop and try again."
+  local err
+  if ! err="$(docker info 2>&1 >/dev/null)"; then
+    # On Linux, this happens when your user isn't in the docker group.
+    if [[ "${err}" == *"permission denied"* ]]; then
+      die "No permission to use Docker. Run: sudo usermod -aG docker \$USER, then log out and back in."
+    fi
+    die "Docker is not running. Start Docker and try again."
+  fi
 }
 
 cluster_exists() {
