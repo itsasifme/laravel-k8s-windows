@@ -29,6 +29,33 @@ jobs:
           curl -sSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz
           kubectl kustomize k8s | ./kubeconform -strict -summary
 
+  # GitHub's macOS runners have no Docker, so this can't run the full setup.
+  # It runs the scripts with fake kubectl and kind instead, to check they work
+  # with macOS bash 3.2 and BSD tools.
+  macos:
+    name: Scripts on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run scripts with fake kubectl and kind
+        shell: /bin/bash --noprofile --norc -eo pipefail {0}
+        run: |
+          /bin/bash --version | head -n 1
+
+          mkdir fake-bin
+          printf '#!/bin/sh\necho "kubectl $*"\n' > fake-bin/kubectl
+          printf '#!/bin/sh\n[ "$1 $2" = "get clusters" ] && echo laravel-local && exit 0\necho "kind $*"\n' > fake-bin/kind
+          chmod +x fake-bin/*
+          export PATH="$PWD/fake-bin:$PATH"
+
+          /bin/bash scripts/artisan.sh migrate:status
+          /bin/bash scripts/shell.sh nginx
+          if /bin/bash scripts/shell.sh nope; then exit 1; fi
+          echo n | /bin/bash scripts/teardown.sh
+          /bin/bash scripts/teardown.sh -y
+
+  # Keep this job name: it's a required check in the branch ruleset.
   e2e:
     name: Setup on kind
     runs-on: ubuntu-latest
