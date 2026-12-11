@@ -1,12 +1,12 @@
 <div align="center">
 
-# laravel-k8s-windows
+# laravel-k8s-local
 
-Run a Laravel app on a real Kubernetes cluster on your Windows laptop. One command.
+Run a Laravel app on a real Kubernetes cluster on your laptop. Windows, macOS or Linux. One command.
 
-[![CI](https://github.com/itsasifme/laravel-k8s-windows/actions/workflows/ci.yml/badge.svg)](https://github.com/itsasifme/laravel-k8s-windows/actions/workflows/ci.yml)
+[![CI](https://github.com/itsasifme/laravel-k8s-local/actions/workflows/ci.yml/badge.svg)](https://github.com/itsasifme/laravel-k8s-local/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-![Windows](https://img.shields.io/badge/Windows-Git%20Bash-0078D6?logo=windows&logoColor=white)
+![Platforms](https://img.shields.io/badge/runs%20on-Windows%20%7C%20macOS%20%7C%20Linux-555)
 ![Laravel](https://img.shields.io/badge/Laravel-13-FF2D20?logo=laravel&logoColor=white)
 ![PHP](https://img.shields.io/badge/PHP-8.4-777BB4?logo=php&logoColor=white)
 ![kind](https://img.shields.io/badge/kind-Kubernetes-326CE5?logo=kubernetes&logoColor=white)
@@ -15,9 +15,9 @@ Run a Laravel app on a real Kubernetes cluster on your Windows laptop. One comma
 
 ---
 
-Most Kubernetes guides are written for Mac or Linux. On Windows with Git Bash, a few things break in strange ways: paths get changed, scripts fail because of line endings, and `kubectl exec` says "not a TTY". I hit all of these while moving a Laravel project from Docker Compose to Kubernetes.
+I wanted to run a Laravel app on real Kubernetes on my laptop, not just Docker Compose. This repo is the setup I ended up with. It runs nginx and php-fpm in one pod (sidecar pattern), a queue worker, and MySQL in a local [kind](https://kind.sigs.k8s.io/) cluster.
 
-This repo is the setup I ended up with. It runs nginx and php-fpm in one pod (sidecar pattern), a queue worker, and MySQL in a local [kind](https://kind.sigs.k8s.io/) cluster. The Windows fixes are built into the scripts. They are also listed in [Windows gotchas](#windows-gotchas).
+The same scripts work on Windows, macOS and Linux. Windows with Git Bash needs a few extra fixes (paths get changed, line endings break scripts, `kubectl exec` says "not a TTY"). They are built into the scripts and listed in [Notes per OS](#notes-per-os).
 
 ## Contents
 
@@ -29,7 +29,7 @@ This repo is the setup I ended up with. It runs nginx and php-fpm in one pod (si
 - [Daily commands](#daily-commands)
 - [How it works](#how-it-works)
 - [Without the scripts](#without-the-scripts)
-- [Windows gotchas](#windows-gotchas)
+- [Notes per OS](#notes-per-os)
 - [Troubleshooting](#troubleshooting)
 - [Clean up](#clean-up)
 - [Not for production](#not-for-production)
@@ -82,43 +82,95 @@ Both images (`laravel-app:local` and `laravel-nginx:local`) come from one [Docke
 │   ├── artisan.sh          # run artisan in the app pod
 │   ├── shell.sh            # open a shell in a container
 │   └── teardown.sh         # delete the cluster
-└── .github/workflows/      # CI: lint, then run setup.sh on a real kind cluster
+└── .github/workflows/      # CI: lint, check scripts on macOS, run setup.sh on Ubuntu
 ```
 
 ## Prerequisites
 
 | Tool | Why | Tested with |
 |---|---|---|
-| [Docker Desktop](https://www.docker.com/products/docker-desktop/) | Builds images, runs the kind cluster | 29.6 |
-| [Git for Windows](https://git-scm.com/download/win) | Gives you Git Bash to run the scripts | 2.x |
+| Docker | Builds images, runs the kind cluster | 29.6 |
 | [kind](https://kind.sigs.k8s.io/) | Kubernetes inside Docker | 0.31 |
 | [kubectl](https://kubernetes.io/docs/reference/kubectl/) | Talks to the cluster | 1.36 |
+| bash | Runs the scripts. Git Bash on Windows | 3.2 or newer |
 | [k9s](https://k9scli.io/) *(optional)* | A terminal UI for the cluster | 0.51 |
 
-Install kind, kubectl and k9s with [Chocolatey](https://chocolatey.org/) in an **admin** PowerShell:
+You don't need PHP, Composer or Node on your machine. Everything runs in containers.
 
-```powershell
-choco install kind kubernetes-cli k9s
-```
+**Tested:** the full setup runs on Windows 11 and on Ubuntu (in CI, on every push). On macOS, CI checks the scripts but can't run the full setup, because GitHub's macOS machines have no Docker.
 
-Or with winget:
+<details>
+<summary><strong>Windows</strong></summary>
 
-```powershell
-winget install Kubernetes.kind Kubernetes.kubectl Derailed.k9s
-```
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and [Git for Windows](https://git-scm.com/download/win) (it gives you Git Bash).
+2. Install the rest with [Chocolatey](https://chocolatey.org/) in an **admin** PowerShell:
 
-You don't need PHP, Composer or Node on Windows. Everything runs in containers.
+   ```powershell
+   choco install kind kubernetes-cli k9s
+   ```
+
+   Or with winget:
+
+   ```powershell
+   winget install Kubernetes.kind Kubernetes.kubectl Derailed.k9s
+   ```
+
+</details>
+
+<details>
+<summary><strong>macOS</strong></summary>
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/). [OrbStack](https://orbstack.dev/) or [Colima](https://github.com/abiosoft/colima) work too.
+2. Install the rest with [Homebrew](https://brew.sh/):
+
+   ```bash
+   brew install kind kubectl k9s
+   ```
+
+Apple Silicon (M1 and newer) works. All images used here have arm64 versions.
+
+</details>
+
+<details>
+<summary><strong>Ubuntu / Debian</strong></summary>
+
+1. Install Docker Engine ([official guide](https://docs.docker.com/engine/install/ubuntu/)), then let your user run it without `sudo`:
+
+   ```bash
+   curl -fsSL https://get.docker.com | sh
+   sudo usermod -aG docker $USER   # log out and back in after this
+   ```
+
+2. Install kind and kubectl:
+
+   ```bash
+   # kind (use kind-linux-arm64 on ARM machines)
+   curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.31.0/kind-linux-amd64
+   chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
+
+   # kubectl
+   sudo snap install kubectl --classic
+   ```
+
+3. *(Optional)* k9s:
+
+   ```bash
+   curl -LO https://github.com/derailed/k9s/releases/latest/download/k9s_linux_amd64.deb
+   sudo apt install ./k9s_linux_amd64.deb
+   ```
+
+</details>
 
 > [!TIP]
-> Give Docker Desktop at least 4 GB of memory (Settings → Resources). MySQL alone needs about 500 MB.
+> Give Docker at least 4 GB of memory (Docker Desktop: Settings → Resources). MySQL alone needs about 500 MB.
 
 ## Quick start
 
-Open **Git Bash**, then:
+Open a terminal (**Git Bash** on Windows), then:
 
 ```bash
-git clone https://github.com/itsasifme/laravel-k8s-windows.git
-cd laravel-k8s-windows
+git clone https://github.com/itsasifme/laravel-k8s-local.git
+cd laravel-k8s-local
 ./scripts/setup.sh
 ```
 
@@ -184,7 +236,7 @@ Type `:` and a resource name to switch views: `:pods`, `:deploy`, `:sts`, `:svc`
 
 **Redeploys don't drop requests.** The new pod starts and gets ready before the old one stops. Both containers have a 5-second `preStop` sleep, so the old pod keeps answering while Kubernetes moves traffic away from it.
 
-**Code is inside the images, not mounted.** It works the same way in production, and it avoids slow Windows file mounts. The downside is that you rebuild to see changes. `redeploy.sh` does that in one step, and Docker's cache makes it quick when only PHP files change.
+**Code is inside the images, not mounted.** It works the same way in production, and it avoids slow file mounts on Windows and macOS. The downside is that you rebuild to see changes. `redeploy.sh` does that in one step, and Docker's cache makes it quick when only PHP files change.
 
 **Config comes from env vars.** There is no `.env` file in the image. `k8s/app.env` becomes a ConfigMap and `k8s/secrets.env` becomes a Secret. Kustomize adds a hash to their names, so when you change one, the pods restart by themselves. `php artisan optimize` runs when the container starts, because that's when the real values are known.
 
@@ -201,7 +253,7 @@ Type `:` and a resource name to switch views: `:pods`, `:deploy`, `:sts`, `:svc`
 The scripts only run normal commands. If you want to learn what's going on, or do it by hand:
 
 ```bash
-export MSYS_NO_PATHCONV=1   # Git Bash only, see Windows gotchas
+export MSYS_NO_PATHCONV=1   # Windows Git Bash only, see Notes per OS
 
 # 1. Create the cluster
 kind create cluster --name laravel-local --config kind/cluster.yaml
@@ -221,9 +273,11 @@ kubectl get pods -n laravel -w
 kubectl rollout restart deployment/app deployment/worker -n laravel
 ```
 
-## Windows gotchas
+## Notes per OS
 
-These are the problems I hit. The scripts already handle them. They are listed here so you know what's going on, and for when you type commands by hand.
+The scripts already handle everything below. It's here so you know what's going on, and for when you type commands by hand.
+
+### Windows
 
 **Git Bash changes paths.** `kubectl exec deploy/app -- ls /var/www` turns into `ls C:/Program Files/Git/var/www`. Put `MSYS_NO_PATHCONV=1` in front of the command, or add `export MSYS_NO_PATHCONV=1` to your `~/.bashrc`.
 
@@ -233,7 +287,21 @@ These are the problems I hit. The scripts already handle them. They are listed h
 
 **Docker volume paths.** `docker run -v $(pwd):/app` gives Docker a path like `/e/my/folder`, which it doesn't understand. In Git Bash, use `$(pwd -W)`. It gives `E:/my/folder`.
 
-**Port 8080 is taken.** Change `hostPort` in [kind/cluster.yaml](kind/cluster.yaml) and `APP_URL` in `k8s/app.env`, then run `./scripts/teardown.sh` and `./scripts/setup.sh`. Port mappings only apply when the cluster is created.
+### macOS
+
+**Old bash is fine.** macOS still ships bash 3.2 from 2007. The scripts are written for it, and CI runs them on macOS on every push.
+
+**Apple Silicon.** Docker builds arm64 images by default, and kind runs an arm64 node. Nothing to change.
+
+### Linux
+
+**"permission denied" from Docker.** Your user isn't in the `docker` group. Run `sudo usermod -aG docker $USER`, then log out and back in. Don't run the scripts with `sudo`.
+
+**File owner.** On Linux, `setup.sh` creates the Laravel app in `src/` as your user, not as root, so you can edit the files.
+
+### All systems
+
+**Port 8080 is already used.** Change `hostPort` in [kind/cluster.yaml](kind/cluster.yaml) and `APP_URL` in `k8s/app.env`, then run `./scripts/teardown.sh` and `./scripts/setup.sh`. Port mappings only apply when the cluster is created.
 
 ## Troubleshooting
 
