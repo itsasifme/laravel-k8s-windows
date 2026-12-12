@@ -81,10 +81,15 @@ jobs:
           curl -fsS -o /dev/null -w "Laravel returned HTTP %{http_code}\n" http://localhost:8080/
 
       # Add a route to src/ and check it works without a rebuild.
-      - name: Check a code change shows up right away
+      # opcache checks files at most every 2 seconds, so retry for a bit.
+      - name: Check a code change shows up without a rebuild
         run: |
           echo "Route::get('/ci-live', fn () => 'live mode works');" >> src/routes/web.php
-          curl -fsS http://localhost:8080/ci-live | grep "live mode works"
+          for _ in $(seq 1 10); do
+            curl -fsS http://localhost:8080/ci-live | grep "live mode works" && exit 0
+            sleep 1
+          done
+          exit 1
 
       - name: Run composer.sh
         run: bash scripts/composer.sh show laravel/framework
