@@ -3,4 +3,9 @@ src/*
 !src/.gitkeep
 
 # Created by scripts/setup.sh with random passwords.
-k8s/secrets.env
+k8s/base/secrets.env
+
+# Created by scripts/setup.sh: the mode you picked, and the kind config
+# with the full path to your src/ folder.
+.mode
+kind/cluster.local.yaml
