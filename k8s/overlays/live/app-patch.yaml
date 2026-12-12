@@ -1,0 +1,42 @@
+# Mount your src/ folder over the code inside the images.
+#
+# vendor/ is the exception. It has thousands of files, and reading them through
+# the mount is very slow on Windows and macOS (about 250x slower). So vendor/
+# comes from the image instead: the copy-vendor init container (vendor-patch.yaml)
+# copies it to a fast local volume, mounted over src/vendor.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+spec:
+  template:
+    spec:
+      initContainers:
+        # Listed only to keep the order. Without it, migrate would move first.
+        - name: wait-for-mysql
+        # So new migrations in src/ run when the pod starts.
+        - name: migrate
+          volumeMounts:
+            - name: src
+              mountPath: /var/www
+            - name: vendor
+              mountPath: /var/www/vendor
+      containers:
+        - name: php
+          volumeMounts:
+            - name: src
+              mountPath: /var/www
+            - name: vendor
+              mountPath: /var/www/vendor
+        - name: nginx
+          volumeMounts:
+            - name: src
+              mountPath: /var/www
+              readOnly: true
+      volumes:
+        - name: src
+          hostPath:
+            path: /app-src
+            type: Directory
+        - name: vendor
+          emptyDir: {}
