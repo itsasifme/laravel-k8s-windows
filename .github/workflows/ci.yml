@@ -25,9 +25,11 @@ jobs:
 
       - name: Validate Kubernetes manifests
         run: |
-          cp k8s/secrets.env.example k8s/secrets.env
+          cp k8s/base/secrets.env.example k8s/base/secrets.env
           curl -sSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz
-          kubectl kustomize k8s | ./kubeconform -strict -summary
+          for mode in live image; do
+            kubectl kustomize "k8s/overlays/${mode}" | ./kubeconform -strict -summary
+          done
 
   # GitHub's macOS runners have no Docker, so this can't run the full setup.
   # It runs the scripts with fake kubectl and kind instead, to check they work
@@ -68,8 +70,8 @@ jobs:
         with:
           install_only: true
 
-      # Creates a fresh Laravel app, the cluster, and deploys everything.
-      - name: Run setup
+      # Creates a fresh Laravel app, the cluster, and deploys in live mode.
+      - name: Run setup (live mode)
         run: bash scripts/setup.sh
 
       - name: Check the app answers
@@ -77,6 +79,22 @@ jobs:
           curl -fsS http://localhost:8080/healthz
           curl -fsS http://localhost:8080/fpm-ping
           curl -fsS -o /dev/null -w "Laravel returned HTTP %{http_code}\n" http://localhost:8080/
+
+      # Add a route to src/ and check it works without a rebuild.
+      - name: Check a code change shows up right away
+        run: |
+          echo "Route::get('/ci-live', fn () => 'live mode works');" >> src/routes/web.php
+          curl -fsS http://localhost:8080/ci-live | grep "live mode works"
+
+      - name: Run composer.sh
+        run: bash scripts/composer.sh show laravel/framework
+
+      - name: Switch to image mode
+        run: bash scripts/setup.sh --image
+
+      # The route is now baked into the image, so it still works.
+      - name: Check the app answers in image mode
+        run: curl -fsS http://localhost:8080/ci-live | grep "live mode works"
 
       - name: Run redeploy
         run: bash scripts/redeploy.sh
