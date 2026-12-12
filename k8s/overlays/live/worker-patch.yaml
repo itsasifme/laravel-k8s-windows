@@ -1,0 +1,33 @@
+# Mount your src/ folder (vendor/ comes from the image, see app-patch.yaml),
+# and use queue:listen instead of queue:work. queue:work keeps your code in
+# memory, so it wouldn't see your changes. queue:listen loads the code fresh
+# for every job. Slower, but fine for local work.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: wait-for-migrations
+          volumeMounts:
+            - name: src
+              mountPath: /var/www
+            - name: vendor
+              mountPath: /var/www/vendor
+      containers:
+        - name: worker
+          command: ["php", "artisan", "queue:listen", "--tries=3"]
+          volumeMounts:
+            - name: src
+              mountPath: /var/www
+            - name: vendor
+              mountPath: /var/www/vendor
+      volumes:
+        - name: src
+          hostPath:
+            path: /app-src
+            type: Directory
+        - name: vendor
+          emptyDir: {}
