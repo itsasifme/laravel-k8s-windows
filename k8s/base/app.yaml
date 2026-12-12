@@ -1,7 +1,8 @@
 # The Laravel app: nginx and php-fpm in one pod (sidecar pattern).
 # nginx talks to php-fpm over 127.0.0.1:9000, so php-fpm is never exposed
 # outside the pod. Both images come from the same build, so the files in
-# public/ always match.
+# public/ always match. In live mode, both read your src/ folder instead
+# (see k8s/overlays/live).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
