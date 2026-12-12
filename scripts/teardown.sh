@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Delete the kind cluster, including the MySQL data.
-# Your code in src/ and k8s/secrets.env stay.
+# Your code in src/ and k8s/base/secrets.env stay.
 #
 # Usage:
 #   ./scripts/teardown.sh        # asks first
