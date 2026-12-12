@@ -1,0 +1,29 @@
+# Live mode: your src/ folder is mounted into the pods.
+# Save a file in your editor and refresh the browser. No rebuild needed.
+#
+# How the folder gets in: kind shares src/ with the cluster node at /app-src
+# (see kind/cluster.yaml). The patches below mount /app-src at /var/www,
+# except vendor/, which comes from the image (see app-patch.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+# Extra settings for live mode, added to the app-config ConfigMap.
+configMapGenerator:
+  - name: app-config
+    behavior: merge
+    literals:
+      # Don't cache config and routes at start. You'd see old values after a change.
+      - LARAVEL_OPTIMIZE=false
+      # Let opcache check files for changes (see docker/php/php.ini).
+      - PHP_OPCACHE_VALIDATE_TIMESTAMPS=1
+
+patches:
+  - path: app-patch.yaml
+  - path: worker-patch.yaml
+  - path: vendor-patch.yaml
+    target:
+      kind: Deployment
+      name: app|worker
