@@ -1,12 +1,20 @@
 # A kind cluster with one node.
 #
-# localhost:8080 on your machine goes to NodePort 30080 in the cluster,
-# which is the app service (nginx). Port mappings only apply when the
-# cluster is created. After a change, run teardown.sh and setup.sh again.
+# This is a template. scripts/setup.sh replaces SRC_DIR with the full path
+# to your src/ folder and saves the result as kind/cluster.local.yaml.
+#
+# Mounts and port mappings only apply when the cluster is created.
+# After a change here, run teardown.sh and setup.sh again.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane
+    # Share src/ with the node at /app-src. Live mode mounts it into the pods.
+    extraMounts:
+      - hostPath: SRC_DIR
+        containerPath: /app-src
+    # localhost:8080 on your machine goes to NodePort 30080 in the cluster,
+    # which is the app service (nginx).
     extraPortMappings:
       - containerPort: 30080
         hostPort: 8080
