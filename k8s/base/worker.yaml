@@ -52,6 +52,7 @@ spec:
           imagePullPolicy: IfNotPresent
           # --max-time makes the worker exit every hour. Kubernetes starts a
           # fresh one, so memory leaks don't build up.
+          # Live mode uses queue:listen instead (k8s/overlays/live).
           command: ["php", "artisan", "queue:work", "--tries=3", "--max-time=3600"]
           envFrom:
             - configMapRef:
