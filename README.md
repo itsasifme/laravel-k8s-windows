@@ -51,6 +51,9 @@ flowchart LR
         F --> M[("mysql-0<br/>+ volume")]
         W["worker pod<br/>queue worker"] --> M
     end
+
+    S[/"src/ on your machine"/] -.->|live mode| P
+    S -.->|live mode| W
 ```
 
 | Workload | Containers | What it does |
@@ -78,10 +81,13 @@ Both images (`laravel-app:local` and `laravel-nginx:local`) come from one [Docke
 │   │   ├── worker.yaml         # queue worker
 │   │   └── mysql.yaml          # MySQL StatefulSet + headless service
 │   └── overlays/
-│       ├── live/           # mounts src/ into the pods
-│       └── image/          # code comes from the images
+│       ├── live/               # mounts src/ into the pods (default)
+│       │   ├── app-patch.yaml      # src/ mounts for the app pod
+│       │   ├── worker-patch.yaml   # src/ mounts, queue:listen
+│       │   └── vendor-patch.yaml   # copies vendor/ from the image
+│       └── image/              # code comes from the images
 ├── kind/
-│   └── cluster.yaml        # kind cluster: shares src/, maps localhost:8080
+│   └── cluster.yaml        # kind cluster template: shares src/, maps localhost:8080
 ├── scripts/
 │   ├── setup.sh            # first-time setup, safe to run again
 │   ├── redeploy.sh         # rebuild images and restart pods
@@ -89,7 +95,7 @@ Both images (`laravel-app:local` and `laravel-nginx:local`) come from one [Docke
 │   ├── artisan.sh          # run artisan in the app pod
 │   ├── shell.sh            # open a shell in a container
 │   └── teardown.sh         # delete the cluster
-└── .github/workflows/      # CI: lint, check scripts on macOS, run setup.sh on Ubuntu
+└── .github/workflows/      # CI: lint, check scripts on macOS, test both modes on Ubuntu
 ```
 
 ## Prerequisites
@@ -104,7 +110,7 @@ Both images (`laravel-app:local` and `laravel-nginx:local`) come from one [Docke
 
 You don't need PHP, Composer or Node on your machine. Everything runs in containers.
 
-**Tested:** the full setup runs on Windows 11 and on Ubuntu (in CI, on every push). On macOS, CI checks the scripts but can't run the full setup, because GitHub's macOS machines have no Docker.
+**Tested:** the full setup, in both modes, runs on Windows 11 and on Ubuntu (in CI, on every push). On macOS, CI checks the scripts but can't run the full setup, because GitHub's macOS machines have no Docker.
 
 <details>
 <summary><strong>Windows</strong></summary>
@@ -207,6 +213,7 @@ Then check these:
 | See a change | save the file, refresh | `./scripts/redeploy.sh` |
 | New migration | `./scripts/artisan.sh migrate` | runs by itself on redeploy |
 | New package | `./scripts/composer.sh require ...`, then `./scripts/redeploy.sh` | same |
+| Change `config/` or `src/.env` | shows up right away | `./scripts/redeploy.sh` |
 | Queue worker | `queue:listen`, sees your changes | `queue:work`, faster |
 | Good for | writing code | testing it like production |
 
@@ -231,7 +238,7 @@ In live mode, run `redeploy.sh` only after `composer require` or `update`, or wh
 | Follow worker logs | `kubectl logs -f deploy/worker` |
 | Open the MySQL shell | `kubectl exec -it mysql-0 -- sh -c 'mysql -u root -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'` |
 | Connect a DB tool (TablePlus, DBeaver) | `kubectl port-forward svc/mysql 3307:3306`, then use `127.0.0.1:3307` |
-| Change a setting | Edit `k8s/base/app.env`, then `./scripts/redeploy.sh` |
+| Change a setting in `app.env` | Edit `k8s/base/app.env`, then `kubectl apply -k k8s/overlays/$(cat .mode)` |
 | Preview the YAML before applying | `kubectl kustomize k8s/overlays/live` |
 | See why something is stuck | `kubectl get events --sort-by=.lastTimestamp` |
 | Watch everything in a UI | `k9s` |
@@ -269,7 +276,7 @@ Type `:` and a resource name to switch views: `:pods`, `:deploy`, `:sts`, `:svc`
 
 **Config comes from env vars.** `k8s/base/app.env` becomes a ConfigMap and `k8s/base/secrets.env` becomes a Secret. Kustomize adds a hash to their names, so when you change one, the pods restart by themselves. Env vars win over values in `src/.env`.
 
-**Migrations run before the app starts.** The `app` pod has two init containers: one waits for MySQL, the other runs `php artisan migrate --force`. So `redeploy.sh` also runs your new migrations. The worker waits until there are no pending migrations, because it needs the `jobs` table. This is also why `app` has 1 replica: two pods would run migrations at the same time.
+**Migrations run before the app starts.** The `app` pod has init containers that run in order: one waits for MySQL, the next runs `php artisan migrate --force`. Live mode adds one more at the start, `copy-vendor`. So `redeploy.sh` also runs your new migrations. The worker waits until there are no pending migrations, because it needs the `jobs` table. This is also why `app` has 1 replica: two pods would run migrations at the same time.
 
 **Nothing runs as root** except MySQL's start script, which needs it to set up the data folder. php-fpm runs as `www-data`, nginx uses the [unprivileged image](https://hub.docker.com/r/nginxinc/nginx-unprivileged) on port 8080, all Linux capabilities are dropped, and pods don't get a Kubernetes API token.
 
@@ -288,7 +295,7 @@ export MSYS_NO_PATHCONV=1   # Windows Git Bash only, see Notes per OS
 #    in kind/cluster.yaml (setup.sh saves that copy as kind/cluster.local.yaml).
 kind create cluster --name laravel-local --config kind/cluster.local.yaml
 
-# 2. Build both images
+# 2. Build both images. For live mode, add --build-arg COMPOSER_DEV=true to both.
 docker build -f docker/Dockerfile --target app   -t laravel-app:local .
 docker build -f docker/Dockerfile --target nginx -t laravel-nginx:local .
 
@@ -296,7 +303,7 @@ docker build -f docker/Dockerfile --target nginx -t laravel-nginx:local .
 kind load docker-image laravel-app:local laravel-nginx:local --name laravel-local
 
 # 4. Deploy. Needs k8s/base/secrets.env: copy secrets.env.example and fill it in.
-#    Live mode also needs src/vendor (composer install).
+#    Live mode on Linux: chmod -R a+rwX src/storage src/bootstrap/cache first.
 kubectl apply -k k8s/overlays/live      # or k8s/overlays/image
 kubectl get pods -n laravel -w
 
@@ -340,18 +347,19 @@ The scripts already handle everything below. It's here so you know what's going 
 
 **`ErrImagePull` or `ImagePullBackOff`.** The image isn't in the cluster. Run `./scripts/redeploy.sh`. If you renamed an image, change it in both `k8s/` and `scripts/_common.sh`.
 
-**App pod stuck at `Init:0/2` or `Init:1/2`.** It's waiting for MySQL, or a migration failed:
+**App pod stuck at `Init:...`.** It's waiting for MySQL, or a migration failed. In live mode, `copy-vendor` runs first. Check each step:
 
 ```bash
+kubectl logs deploy/app -c copy-vendor      # live mode only
 kubectl logs deploy/app -c wait-for-mysql
 kubectl logs deploy/app -c migrate
 ```
 
-**App pod shows `1/2` Ready.** nginx can't reach php-fpm. Check `kubectl logs deploy/app -c php`. A broken config or route cache often shows up here, because `php artisan optimize` runs at start.
+**App pod shows `1/2` Ready.** nginx can't reach php-fpm. Check `kubectl logs deploy/app -c php`. In image mode, a broken config or route cache often shows up here, because `php artisan optimize` runs at start.
 
 **`Access denied for user 'laravel'` after editing `secrets.env`.** MySQL only reads the password on its first start. After that, it's stored on the volume. Put the old password back, or delete the data with `./scripts/teardown.sh` and run `./scripts/setup.sh`.
 
-**My change doesn't show up.** Check the mode with `cat .mode`. In image mode, run `./scripts/redeploy.sh`. In live mode, changes to `.env`, `config/` or `docker/` need a pod restart: `./scripts/redeploy.sh`.
+**My change doesn't show up.** Check the mode with `cat .mode`. In image mode, run `./scripts/redeploy.sh`. In live mode, wait 2 seconds and refresh: opcache checks files at most that often. Changes to `docker/` or new packages need `./scripts/redeploy.sh`. A value in `src/.env` is ignored when `k8s/base/app.env` sets the same key.
 
 **"This cluster can't see src/".** The cluster was created before live mode existed, or from another folder. Run `./scripts/teardown.sh`, then `./scripts/setup.sh`.
 
