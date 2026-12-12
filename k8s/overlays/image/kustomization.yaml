@@ -1,0 +1,7 @@
+# Image mode: your code is copied into the images, like in production.
+# To see a change, rebuild with scripts/redeploy.sh.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
