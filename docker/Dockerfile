@@ -33,13 +33,19 @@ WORKDIR /var/www
 # -----------------------------------------------------------------------------
 FROM base AS vendor
 
+# Live mode builds with dev packages too (scripts/_common.sh sets this),
+# because the pods use this vendor/ folder, not the one in src/.
+ARG COMPOSER_DEV=false
+
 # Composer files first, so Docker reuses this layer when only PHP code changes.
 COPY src/composer.* ./
 RUN --mount=type=cache,target=/tmp/composer-cache \
-    composer install --no-dev --no-scripts --no-autoloader --prefer-dist --no-interaction
+    if [ "${COMPOSER_DEV}" = "true" ]; then no_dev=""; else no_dev="--no-dev"; fi \
+    && composer install ${no_dev} --no-scripts --no-autoloader --prefer-dist --no-interaction
 
 COPY src/ ./
-RUN composer dump-autoload --optimize --no-dev --no-interaction
+RUN if [ "${COMPOSER_DEV}" = "true" ]; then no_dev=""; else no_dev="--no-dev"; fi \
+    && composer dump-autoload --optimize ${no_dev} --no-interaction
 
 # -----------------------------------------------------------------------------
 # assets: CSS and JS built with Vite (skipped if there is no package.json)
