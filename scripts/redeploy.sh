@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 #
-# Run this after you change code in src/.
-# Rebuilds the images, loads them into the cluster and restarts the pods.
+# Rebuild the images, load them into the cluster and restart the pods.
 # New migrations run by themselves when the app pod starts.
+#
+# Image mode: run this after every code change.
+# Live mode: only needed after you change docker/ or k8s/.
 #
 # Usage: ./scripts/redeploy.sh
 
@@ -14,13 +16,19 @@ main() {
   require_docker
   require_cluster
 
-  build_images
+  local mode
+  mode="$(read_mode)"
+  if [[ "${mode}" == live ]]; then
+    prepare_live_src
+  fi
+
+  build_images "${mode}"
   load_images
-  apply_manifests
+  apply_manifests "${mode}"
   restart_app
   wait_ready
 
-  ok "Done. Open ${APP_URL}"
+  ok "Done (${mode} mode). Open ${APP_URL}"
 }
 
 main "$@"
