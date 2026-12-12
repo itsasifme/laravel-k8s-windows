@@ -1,0 +1,18 @@
+# Add the copy-vendor init container as the FIRST init container, so vendor/
+# is ready before migrations run. A JSON patch, because only it can set the
+# position in the list. Used for both the app and worker Deployments.
+- op: add
+  path: /spec/template/spec/initContainers/0
+  value:
+    name: copy-vendor
+    image: laravel-app:local
+    imagePullPolicy: IfNotPresent
+    # The image's own vendor/ is at /var/www/vendor. Copy it to the volume.
+    command: ["sh", "-c", "cp -a /var/www/vendor/. /vendor/"]
+    volumeMounts:
+      - name: vendor
+        mountPath: /vendor
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
