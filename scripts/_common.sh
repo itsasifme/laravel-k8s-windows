@@ -28,6 +28,10 @@ readonly NGINX_IMAGE="laravel-nginx:local"
 readonly BASE_IMAGE="laravel-base:local"
 readonly APP_URL="http://localhost:8080" # the port comes from kind/cluster.yaml
 readonly KUBE_CONTEXT="kind-${CLUSTER_NAME}"
+readonly NODE_NAME="${CLUSTER_NAME}-control-plane"
+
+readonly SECRETS_FILE="k8s/base/secrets.env"
+readonly MODE_FILE=".mode" # live or image, saved by setup.sh
 
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 ok() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
@@ -114,14 +118,84 @@ kc_exec() {
   "${cmd[@]}" "$@"
 }
 
+#######################################
+# Print the mode setup.sh saved: live (default) or image.
+#######################################
+read_mode() {
+  if [[ -f "${MODE_FILE}" ]]; then
+    cat "${MODE_FILE}"
+  else
+    echo live
+  fi
+}
+
+#######################################
+# Run a command in the PHP base image, with src/ mounted at /app.
+# Used for Composer, so you don't need PHP installed on your machine.
+# Arguments:
+#   Command and its arguments, e.g. composer install
+#######################################
+docker_php() {
+  if ! docker image inspect "${BASE_IMAGE}" >/dev/null 2>&1; then
+    info "Building the PHP base image"
+    docker build --file docker/Dockerfile --target base \
+      --build-arg PHP_VERSION="${PHP_VERSION}" --tag "${BASE_IMAGE}" .
+  fi
+
+  local -a flags=(--rm --volume "$(host_path src):/app" --workdir /app)
+  if ! is_windows; then
+    # On Linux and macOS, create files as you, not as root.
+    flags+=(--user "$(id -u):$(id -g)" --env COMPOSER_HOME=/tmp/composer)
+  fi
+  if [[ -t 0 && -t 1 ]]; then
+    flags+=(--interactive --tty)
+  fi
+
+  docker run "${flags[@]}" "${BASE_IMAGE}" "$@"
+}
+
+#######################################
+# Get src/ ready to be mounted into the pods (live mode).
+#######################################
+prepare_live_src() {
+  # The pods don't use src/vendor, but your editor needs it for autocomplete.
+  if [[ ! -d src/vendor ]]; then
+    info "src/vendor is missing. Running composer install for your editor"
+    docker_php composer install --no-interaction
+  fi
+
+  # php runs as user 82 in the pod. On Linux it can't write to folders you
+  # own, so let everyone write to the two folders Laravel writes to.
+  chmod -R a+rwX src/storage src/bootstrap/cache
+}
+
+#######################################
+# Stop if the cluster was created without the src/ mount (live mode needs it).
+#######################################
+require_src_mount() {
+  docker exec "${NODE_NAME}" test -f /app-src/artisan 2>/dev/null \
+    || die "This cluster can't see src/. It was probably made before live mode existed. Run ./scripts/teardown.sh, then ./scripts/setup.sh."
+}
+
+#######################################
+# Build the app and nginx images.
+# Arguments:
+#   Mode: live or image. Live mode adds Composer dev packages, because
+#   the pods use the image's vendor/ folder (see k8s/overlays/live).
+#######################################
 build_images() {
   info "Building images (the first build takes a few minutes)"
+  local composer_dev=false
+  [[ "$1" == live ]] && composer_dev=true
+
   local target image
   for target in app nginx; do
     image="${APP_IMAGE}"
     [[ "${target}" == "nginx" ]] && image="${NGINX_IMAGE}"
     docker build --file docker/Dockerfile --target "${target}" \
-      --build-arg PHP_VERSION="${PHP_VERSION}" --tag "${image}" .
+      --build-arg PHP_VERSION="${PHP_VERSION}" \
+      --build-arg COMPOSER_DEV="${composer_dev}" \
+      --tag "${image}" .
   done
 }
 
@@ -134,11 +208,16 @@ load_images() {
   kind load docker-image "${APP_IMAGE}" "${NGINX_IMAGE}" --name "${CLUSTER_NAME}"
 }
 
+#######################################
+# Apply the manifests for a mode.
+# Arguments:
+#   Mode: live or image.
+#######################################
 apply_manifests() {
-  [[ -f k8s/secrets.env ]] \
-    || die "k8s/secrets.env is missing. Run ./scripts/setup.sh first."
-  info "Applying k8s/"
-  kc apply --kustomize k8s
+  [[ -f "${SECRETS_FILE}" ]] \
+    || die "${SECRETS_FILE} is missing. Run ./scripts/setup.sh first."
+  info "Applying k8s/overlays/$1"
+  kc apply --kustomize "k8s/overlays/$1"
 }
 
 #######################################
