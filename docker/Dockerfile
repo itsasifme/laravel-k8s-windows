@@ -6,6 +6,7 @@
 #
 # Build from the repo root (scripts/redeploy.sh does this for you):
 #   docker build --file docker/Dockerfile --target app --tag laravel-app:local .
+# For live mode, add: --build-arg COMPOSER_DEV=true
 
 ARG PHP_VERSION=8.4
 ARG NODE_VERSION=24
@@ -84,7 +85,7 @@ COPY docker/php/start.sh /usr/local/bin/start
 RUN sed -i 's/\r$//' /usr/local/bin/start && chmod +x /usr/local/bin/start
 
 # 82 is www-data in Alpine. A number, not a name, so Kubernetes can check
-# runAsNonRoot. It matches runAsUser in k8s/app.yaml.
+# runAsNonRoot. It matches runAsUser in k8s/base/app.yaml.
 USER 82:82
 CMD ["start"]
 
