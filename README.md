@@ -17,6 +17,8 @@ Run a Laravel app on a real Kubernetes cluster on your laptop. Windows, macOS or
 
 I wanted to run a Laravel app on real Kubernetes on my laptop, not just Docker Compose. This repo is the setup I ended up with. It runs nginx and php-fpm in one pod (sidecar pattern), a queue worker, and MySQL in a local [kind](https://kind.sigs.k8s.io/) cluster.
 
+Edit code in your editor, refresh the browser, and the change is there. Like a Docker Compose bind mount, but on Kubernetes. You can also switch to image mode, where the code is built into the image like in production.
+
 The same scripts work on Windows, macOS and Linux. Windows with Git Bash needs a few extra fixes (paths get changed, line endings break scripts, `kubectl exec` says "not a TTY"). They are built into the scripts and listed in [Notes per OS](#notes-per-os).
 
 ## Contents
@@ -26,6 +28,7 @@ The same scripts work on Windows, macOS and Linux. Windows with Git Bash needs a
 - [Prerequisites](#prerequisites)
 - [Quick start](#quick-start)
 - [Use your own Laravel project](#use-your-own-laravel-project)
+- [Live mode and image mode](#live-mode-and-image-mode)
 - [Daily commands](#daily-commands)
 - [How it works](#how-it-works)
 - [Without the scripts](#without-the-scripts)
@@ -46,17 +49,17 @@ flowchart LR
             N["nginx<br/>static files"] -->|127.0.0.1:9000| F["php<br/>php-fpm"]
         end
         F --> M[("mysql-0<br/>+ volume")]
-        W["worker pod<br/>queue:work"] --> M
+        W["worker pod<br/>queue worker"] --> M
     end
 ```
 
 | Workload | Containers | What it does |
 |---|---|---|
 | `app` (Deployment) | `nginx`, `php` | nginx serves `public/` and sends PHP requests to php-fpm in the same pod. Migrations run in an init container first. |
-| `worker` (Deployment) | `worker` | `php artisan queue:work`. Same image as `php`, scales on its own. |
+| `worker` (Deployment) | `worker` | Runs queued jobs. Same image as `php`, scales on its own. |
 | `mysql` (StatefulSet) | `mysql` | MySQL 8.4 with its own volume. |
 
-Both images (`laravel-app:local` and `laravel-nginx:local`) come from one [Dockerfile](docker/Dockerfile). Your code is copied into the images, the same as in production.
+Both images (`laravel-app:local` and `laravel-nginx:local`) come from one [Dockerfile](docker/Dockerfile).
 
 ## Repo layout
 
@@ -68,17 +71,21 @@ Both images (`laravel-app:local` and `laravel-nginx:local`) come from one [Docke
 │   ├── php/                # php.ini, php-fpm pool config, start script
 │   └── nginx/              # nginx site config
 ├── k8s/
-│   ├── kustomization.yaml  # ties it all together: kubectl apply -k k8s
-│   ├── app.env             # Laravel settings (becomes a ConfigMap)
-│   ├── secrets.env.example # APP_KEY and passwords (becomes a Secret)
-│   ├── app.yaml            # app pod: nginx + php-fpm, migrations, NodePort service
-│   ├── worker.yaml         # queue worker
-│   └── mysql.yaml          # MySQL StatefulSet + headless service
+│   ├── base/               # everything both modes share
+│   │   ├── app.env             # Laravel settings (becomes a ConfigMap)
+│   │   ├── secrets.env.example # APP_KEY and passwords (becomes a Secret)
+│   │   ├── app.yaml            # app pod: nginx + php-fpm, migrations, NodePort service
+│   │   ├── worker.yaml         # queue worker
+│   │   └── mysql.yaml          # MySQL StatefulSet + headless service
+│   └── overlays/
+│       ├── live/           # mounts src/ into the pods
+│       └── image/          # code comes from the images
 ├── kind/
-│   └── cluster.yaml        # kind cluster, maps localhost:8080 into the cluster
+│   └── cluster.yaml        # kind cluster: shares src/, maps localhost:8080
 ├── scripts/
 │   ├── setup.sh            # first-time setup, safe to run again
-│   ├── redeploy.sh         # after code changes
+│   ├── redeploy.sh         # rebuild images and restart pods
+│   ├── composer.sh         # run Composer without PHP on your machine
 │   ├── artisan.sh          # run artisan in the app pod
 │   ├── shell.sh            # open a shell in a container
 │   └── teardown.sh         # delete the cluster
@@ -174,7 +181,7 @@ cd laravel-k8s-local
 ./scripts/setup.sh
 ```
 
-Open **http://localhost:8080**. That's it.
+Open **http://localhost:8080**. Now open `src/routes/web.php` in your editor, change something, save, and refresh the browser.
 
 The first run takes about 5 to 10 minutes. It creates a fresh Laravel app in `src/`, builds the images, creates the cluster and pulls MySQL. Later runs are much faster.
 
@@ -184,19 +191,37 @@ Put your project in `src/` so that `src/artisan` exists, then run `./scripts/set
 
 Then check these:
 
-- **Settings:** add what your app needs to [k8s/app.env](k8s/app.env), for example `MAIL_*` or `REDIS_*`.
-- **Secrets:** put real secrets in `k8s/secrets.env`, not in `app.env`. To keep your current `APP_KEY`, paste it there.
+- **Settings:** add what your app needs to [k8s/base/app.env](k8s/base/app.env), for example `MAIL_*` or `REDIS_*`. These win over your `src/.env`.
+- **Secrets:** put real secrets in `k8s/base/secrets.env`, not in `app.env`. To keep your current `APP_KEY`, paste it there.
 - **PHP extensions:** add them to the `install-php-extensions` line in the [Dockerfile](docker/Dockerfile).
 - **PHP version:** `PHP_VERSION=8.3 ./scripts/setup.sh`
 
 `src/` is in `.gitignore`, so your app code never gets pushed with this repo. To keep both in one repo, copy `docker/`, `k8s/`, `kind/` and `scripts/` into your project and move your app into `src/`.
 
+## Live mode and image mode
+
+| | Live mode (default) | Image mode |
+|---|---|---|
+| Start it | `./scripts/setup.sh` | `./scripts/setup.sh --image` |
+| Your code | `src/` is mounted into the pods | copied into the images |
+| See a change | save the file, refresh | `./scripts/redeploy.sh` |
+| New migration | `./scripts/artisan.sh migrate` | runs by itself on redeploy |
+| New package | `./scripts/composer.sh require ...`, then `./scripts/redeploy.sh` | same |
+| Queue worker | `queue:listen`, sees your changes | `queue:work`, faster |
+| Good for | writing code | testing it like production |
+
+The mode is saved in `.mode`. `redeploy.sh` and later `setup.sh` runs use it, until you pick the other one.
+
+In live mode, run `redeploy.sh` only after `composer require` or `update`, or when you change something in `docker/` or `k8s/`.
+
+**CSS and JS:** run `npm run build` (or `npm run dev`) in `src/` on your machine. That's the one thing that needs Node installed.
+
 ## Daily commands
 
 | I want to... | Run |
 |---|---|
-| See my code changes | `./scripts/redeploy.sh` |
 | Run artisan | `./scripts/artisan.sh migrate:status` |
+| Run Composer | `./scripts/composer.sh require laravel/sanctum` |
 | Open tinker | `./scripts/artisan.sh tinker` |
 | Open a shell | `./scripts/shell.sh` (or `nginx`, `worker`, `mysql`) |
 | See pods | `kubectl get pods` |
@@ -206,8 +231,8 @@ Then check these:
 | Follow worker logs | `kubectl logs -f deploy/worker` |
 | Open the MySQL shell | `kubectl exec -it mysql-0 -- sh -c 'mysql -u root -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'` |
 | Connect a DB tool (TablePlus, DBeaver) | `kubectl port-forward svc/mysql 3307:3306`, then use `127.0.0.1:3307` |
-| Change a setting | Edit `k8s/app.env`, then `kubectl apply -k k8s` |
-| Preview the YAML before applying | `kubectl kustomize k8s` |
+| Change a setting | Edit `k8s/base/app.env`, then `./scripts/redeploy.sh` |
+| Preview the YAML before applying | `kubectl kustomize k8s/overlays/live` |
 | See why something is stuck | `kubectl get events --sort-by=.lastTimestamp` |
 | Watch everything in a UI | `k9s` |
 
@@ -236,9 +261,13 @@ Type `:` and a resource name to switch views: `:pods`, `:deploy`, `:sts`, `:svc`
 
 **Redeploys don't drop requests.** The new pod starts and gets ready before the old one stops. Both containers have a 5-second `preStop` sleep, so the old pod keeps answering while Kubernetes moves traffic away from it.
 
-**Code is inside the images, not mounted.** It works the same way in production, and it avoids slow file mounts on Windows and macOS. The downside is that you rebuild to see changes. `redeploy.sh` does that in one step, and Docker's cache makes it quick when only PHP files change.
+**How live mode gets your code into the pods.** kind shares your `src/` folder with the cluster node at `/app-src` ([kind/cluster.yaml](kind/cluster.yaml)). The live overlay mounts it at `/var/www` in the php, nginx and worker containers. It also turns on two settings: opcache checks files for changes (at most every 2 seconds), and Laravel doesn't cache config or routes at start. Without them, you'd keep seeing old code.
 
-**Config comes from env vars.** There is no `.env` file in the image. `k8s/app.env` becomes a ConfigMap and `k8s/secrets.env` becomes a Secret. Kustomize adds a hash to their names, so when you change one, the pods restart by themselves. `php artisan optimize` runs when the container starts, because that's when the real values are known.
+**Except `vendor/`.** Reading a file through the mount is about 250 times slower than from the pod's own disk on Windows, and `vendor/` has thousands of files. With it mounted, a page took 2 to 5 seconds. So in live mode the image is built with Composer dev packages, and an init container copies its `vendor/` to a local volume at pod start. Pages now take about 0.3 seconds. That's why a new package needs `redeploy.sh`. Your `src/vendor` is still there for your editor's autocomplete.
+
+**Image mode keeps code inside the images.** It works the same way in production, and requests are faster because nothing is read from your disk. `php artisan optimize` runs when the container starts, and the worker uses `queue:work`.
+
+**Config comes from env vars.** `k8s/base/app.env` becomes a ConfigMap and `k8s/base/secrets.env` becomes a Secret. Kustomize adds a hash to their names, so when you change one, the pods restart by themselves. Env vars win over values in `src/.env`.
 
 **Migrations run before the app starts.** The `app` pod has two init containers: one waits for MySQL, the other runs `php artisan migrate --force`. So `redeploy.sh` also runs your new migrations. The worker waits until there are no pending migrations, because it needs the `jobs` table. This is also why `app` has 1 replica: two pods would run migrations at the same time.
 
@@ -255,8 +284,9 @@ The scripts only run normal commands. If you want to learn what's going on, or d
 ```bash
 export MSYS_NO_PATHCONV=1   # Windows Git Bash only, see Notes per OS
 
-# 1. Create the cluster
-kind create cluster --name laravel-local --config kind/cluster.yaml
+# 1. Create the cluster. First put the full path to src/ in place of SRC_DIR
+#    in kind/cluster.yaml (setup.sh saves that copy as kind/cluster.local.yaml).
+kind create cluster --name laravel-local --config kind/cluster.local.yaml
 
 # 2. Build both images
 docker build -f docker/Dockerfile --target app   -t laravel-app:local .
@@ -265,11 +295,12 @@ docker build -f docker/Dockerfile --target nginx -t laravel-nginx:local .
 # 3. Copy them into the cluster
 kind load docker-image laravel-app:local laravel-nginx:local --name laravel-local
 
-# 4. Deploy (needs k8s/secrets.env, copy it from secrets.env.example and fill it in)
-kubectl apply -k k8s
+# 4. Deploy. Needs k8s/base/secrets.env: copy secrets.env.example and fill it in.
+#    Live mode also needs src/vendor (composer install).
+kubectl apply -k k8s/overlays/live      # or k8s/overlays/image
 kubectl get pods -n laravel -w
 
-# After a code change: steps 2 and 3, then
+# Image mode, after a code change: steps 2 and 3, then
 kubectl rollout restart deployment/app deployment/worker -n laravel
 ```
 
@@ -287,6 +318,8 @@ The scripts already handle everything below. It's here so you know what's going 
 
 **Docker volume paths.** `docker run -v $(pwd):/app` gives Docker a path like `/e/my/folder`, which it doesn't understand. In Git Bash, use `$(pwd -W)`. It gives `E:/my/folder`.
 
+**Live mode is a bit slower.** Docker Desktop reads files from `C:\` or `E:\` slowly. `vendor/` already comes from the image (see [How it works](#how-it-works)), so pages take about 0.3 seconds instead of 0.25 in image mode. For the best speed, put the repo inside WSL2 (for example `\\wsl$\Ubuntu\home\you\laravel-k8s-local`) and run the scripts from a WSL terminal.
+
 ### macOS
 
 **Old bash is fine.** macOS still ships bash 3.2 from 2007. The scripts are written for it, and CI runs them on macOS on every push.
@@ -297,11 +330,11 @@ The scripts already handle everything below. It's here so you know what's going 
 
 **"permission denied" from Docker.** Your user isn't in the `docker` group. Run `sudo usermod -aG docker $USER`, then log out and back in. Don't run the scripts with `sudo`.
 
-**File owner.** On Linux, `setup.sh` creates the Laravel app in `src/` as your user, not as root, so you can edit the files.
+**File owner.** On Linux, `setup.sh` and `composer.sh` create files in `src/` as your user, not as root, so you can edit them. In live mode, php runs as user 82, so `setup.sh` lets everyone write to `src/storage` and `src/bootstrap/cache`. That's normal for local Laravel work.
 
 ### All systems
 
-**Port 8080 is already used.** Change `hostPort` in [kind/cluster.yaml](kind/cluster.yaml) and `APP_URL` in `k8s/app.env`, then run `./scripts/teardown.sh` and `./scripts/setup.sh`. Port mappings only apply when the cluster is created.
+**Port 8080 is already used.** Change `hostPort` in [kind/cluster.yaml](kind/cluster.yaml) and `APP_URL` in `k8s/base/app.env`, then run `./scripts/teardown.sh` and `./scripts/setup.sh`. Port mappings only apply when the cluster is created.
 
 ## Troubleshooting
 
@@ -318,7 +351,11 @@ kubectl logs deploy/app -c migrate
 
 **`Access denied for user 'laravel'` after editing `secrets.env`.** MySQL only reads the password on its first start. After that, it's stored on the volume. Put the old password back, or delete the data with `./scripts/teardown.sh` and run `./scripts/setup.sh`.
 
-**My change doesn't show up.** The code is inside the image. Run `./scripts/redeploy.sh`.
+**My change doesn't show up.** Check the mode with `cat .mode`. In image mode, run `./scripts/redeploy.sh`. In live mode, changes to `.env`, `config/` or `docker/` need a pod restart: `./scripts/redeploy.sh`.
+
+**"This cluster can't see src/".** The cluster was created before live mode existed, or from another folder. Run `./scripts/teardown.sh`, then `./scripts/setup.sh`.
+
+**App pod stuck at `ContainerCreating` in live mode.** Same cause as above: the node has no `/app-src`. Check with `kubectl describe pod -l app.kubernetes.io/name=app`.
 
 **Something else.** `kubectl describe pod -l app.kubernetes.io/name=app` usually tells you why.
 
@@ -328,7 +365,7 @@ kubectl logs deploy/app -c migrate
 ./scripts/teardown.sh
 ```
 
-This deletes the cluster and the database. Your code in `src/` and `k8s/secrets.env` stay. Run `./scripts/setup.sh` to start again.
+This deletes the cluster and the database. Your code in `src/` and `k8s/base/secrets.env` stay. Run `./scripts/setup.sh` to start again.
 
 ## Not for production
 
